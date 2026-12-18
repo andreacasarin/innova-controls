@@ -1,11 +1,23 @@
-import logging
+"""Single-attempt HTTP operations for Innova devices."""
 
-from aiohttp import ClientConnectionError, ClientSession, ServerTimeoutError
-from retry import retry
+import asyncio
+from enum import Enum
+import logging
+from typing import Optional
+
+from aiohttp import ClientError, ClientSession
 
 from innova_controls.constants import CMD_STATUS, CONNECTION_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class Acknowledgement(Enum):
+    """What the response says, independently of the actual device state."""
+
+    ACKNOWLEDGED = "acknowledged"
+    REJECTED = "rejected"
+    UNKNOWN = "unknown"
 
 
 class NetWorkFunctions:
@@ -30,44 +42,56 @@ class NetWorkFunctions:
             self._api_url = "http://innovaenergie.cloud/api/v/1"
             self._headers = {"X-serial": serial, "X-UID": uid}
 
-    @retry(exceptions=Exception, tries=2, delay=2, logger=_LOGGER, log_traceback=True)
     async def send_command(self, command, data=None, json=None) -> bool:
-        cmd_url = f"{self._api_url}/{command}"
+        """Keep the original boolean interface for existing callers."""
+        result = await self.post_command(command, data=data, json=json)
+        return result is Acknowledgement.ACKNOWLEDGED
+
+    async def post_command(self, command, data=None, json=None) -> Acknowledgement:
+        """Never replay an ambiguous POST at the transport layer."""
         try:
-            r = await self._http_session.post(
-                cmd_url,
+            response = await self._http_session.post(
+                f"{self._api_url}/{command}",
                 data=data,
                 json=json,
                 headers=self._headers,
                 timeout=CONNECTION_TIMEOUT,
             )
+            if response.status != 200:
+                response.release()
+                return Acknowledgement.UNKNOWN
+            result = await response.json(content_type=response.content_type)
+        except (ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:
+            _LOGGER.debug("Command response unavailable (%s)", type(exc).__name__)
+            return Acknowledgement.UNKNOWN
 
-            if r.status == 200:
-                result = await r.json(content_type=r.content_type)
-                if result["success"]:
-                    return True
-            return False
-        except ServerTimeoutError:
-            return False
-        except ClientConnectionError:
-            return False
-        except Exception as e:
-            _LOGGER.error(f"Error while sending command {cmd_url}", e)
-            return False
+        if isinstance(result, dict):
+            if result.get("success") is True:
+                return Acknowledgement.ACKNOWLEDGED
+            if result.get("success") is False:
+                return Acknowledgement.REJECTED
+        return Acknowledgement.UNKNOWN
 
-    @retry(exceptions=Exception, tries=2, delay=2, logger=_LOGGER, log_traceback=True)
-    async def get_status(self) -> dict:
-        status_url = f"{self._api_url}/{CMD_STATUS}"
+    async def get_status(self) -> Optional[dict]:
+        """Read once. The caller owns retry timing and the overall deadline."""
         try:
-            r = await self._http_session.get(
-                status_url, headers=self._headers, timeout=CONNECTION_TIMEOUT
+            response = await self._http_session.get(
+                f"{self._api_url}/{CMD_STATUS}",
+                headers=self._headers,
+                timeout=CONNECTION_TIMEOUT,
             )
-            data: dict = await r.json(content_type=r.content_type)
-            if data and data["success"] and "RESULT" in data:
-                return data
-            else:
-                _LOGGER.error(f"Error contacting the unit with response {r.text}")
+            if response.status != 200:
+                response.release()
                 return None
-        except Exception as e:
-            _LOGGER.error(f"Error getting status {status_url}", e)
+            data = await response.json(content_type=response.content_type)
+        except (ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:
+            _LOGGER.debug("Status response unavailable (%s)", type(exc).__name__)
             return None
+
+        if (
+            isinstance(data, dict)
+            and data.get("success") is True
+            and isinstance(data.get("RESULT"), dict)
+        ):
+            return data
+        return None

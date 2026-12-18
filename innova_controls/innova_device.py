@@ -33,6 +33,22 @@ class InnovaDevice(ABC):
         self._data = {}
         self._status = {}
 
+    @property
+    def supported_modes(self) -> Iterable[Mode]:
+        return self.Modes.get_supported_modes()
+
+    def copy_for_command(self, transport: NetWorkFunctions) -> "InnovaDevice":
+        """Isolate optimistic changes from the last confirmed reading."""
+        writer = type(self)(transport)
+        writer._status = self._status.copy()
+        return writer
+
+    def normalize_temperature(self, temperature: float) -> float:
+        """Return the closest supported setpoint in degrees Celsius."""
+        if not self.min_temperature <= temperature <= self.max_temperature:
+            raise ValueError("Temperature outside device range")
+        return round(temperature / self.temperature_step) * self.temperature_step
+
     def set_data(self, data: dict) -> None:
         self._data = data
         if self._data["success"] and "RESULT" in self._data:

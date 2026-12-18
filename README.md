@@ -9,6 +9,46 @@ Also supports [AirLeaf](https://www.innovaenergie.com/en/products/fancoils/airle
 ## Installation
 ``` pip install innova_controls```
 
+## Verified local control
+
+Install this branch with `python -m pip install .`. The existing `Innova` class
+keeps its boolean command interface. For a confirmed reading, use a
+`VerifiedClient` per local controller and serialize calls to it.
+
+```python
+import asyncio
+
+from innova_controls.verified import Command, VerifiedClient
+
+
+async def set_target(session, host, temperature):
+    client = VerifiedClient(session, host)
+    command = Command.temperature(temperature)
+    result = await client.attempt(command)
+    if result.matches is not True:
+        await asyncio.sleep(5)
+        result = await client.attempt(command, retry=True)
+    return result
+```
+
+`read()` returns a validated status or `None`. Missing optional fields stay
+unknown. `attempt()` sends a command and reads the device, fetching initial
+state first if necessary. Its result has three parts.
+
+- `status` holds the latest reading from this attempt, if available.
+- `matches` is true on confirmation, false on a known mismatch, and
+  `None` if the outcome is uncertain.
+- `replies` records each POST as acknowledged, rejected or unknown.
+
+Use `retry=True` for every subsequent attempt. The client reads again first
+and only repeats a write after a confirmed mismatch. The caller owns the
+deadline and backoff. Pass `cancelled=event.is_set` to stop between requests,
+including the steps of a compound action. A request already sent cannot be
+recalled. The transport performs no automatic retries.
+
+Run `python -m unittest discover -s tests -v` for simulated HTTP tests.
+`test_main.py` is a manual example that sends commands when run directly.
+
 ## Innova class usage
 See [test_main.py](test_main.py) for some example usage. 
 

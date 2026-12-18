@@ -54,5 +54,6 @@ async def main():
         # await innova.set_fan_speed(FanSpeed.AUTO)
         # print(innova.fan_speed)
 
-loop = asyncio.new_event_loop()
-loop.run_until_complete(main())
+
+if __name__ == "__main__":
+    asyncio.run(main())
