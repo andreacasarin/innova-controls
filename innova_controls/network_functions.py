@@ -1,26 +1,27 @@
-"""Single-attempt HTTP operations for Innova devices."""
-
 import asyncio
 from enum import Enum
 import logging
 from typing import Optional
 
-from aiohttp import ClientError, ClientSession
+from aiohttp import (
+    ClientConnectionError,
+    ClientError,
+    ClientResponse,
+    ClientSession,
+    ServerTimeoutError,
+)
 
 from innova_controls.constants import CMD_STATUS, CONNECTION_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
 
-
-class Acknowledgement(Enum):
-    """What the response says, independently of the actual device state."""
-
-    ACKNOWLEDGED = "acknowledged"
-    REJECTED = "rejected"
-    UNKNOWN = "unknown"
+RETRY_ATTEMPTS = 2
+RETRY_DELAY = 2
 
 
 class NetWorkFunctions:
+    _attempts = RETRY_ATTEMPTS
+
     def __init__(
         self,
         http_session: ClientSession,
@@ -42,23 +43,94 @@ class NetWorkFunctions:
             self._api_url = "http://innovaenergie.cloud/api/v/1"
             self._headers = {"X-serial": serial, "X-UID": uid}
 
+    async def _request(self, method: str, url: str, **kwargs) -> ClientResponse:
+        """Send a request, retrying on connection errors and timeouts.
+
+        The body is read before returning so callers can use json()/text()
+        without another network round trip.
+        """
+        for attempt in range(1, self._attempts + 1):
+            try:
+                r = await self._http_session.request(
+                    method,
+                    url,
+                    headers=self._headers,
+                    timeout=CONNECTION_TIMEOUT,
+                    **kwargs,
+                )
+                await r.read()
+                return r
+            except (ClientConnectionError, asyncio.TimeoutError) as e:
+                if attempt == self._attempts:
+                    raise
+                _LOGGER.debug(
+                    "Request to %s failed (%s), retrying in %ss", url, e, RETRY_DELAY
+                )
+                await asyncio.sleep(RETRY_DELAY)
+
+    async def send_command(self, command, data=None, json=None) -> bool:
+        cmd_url = f"{self._api_url}/{command}"
+        try:
+            r = await self._request("POST", cmd_url, data=data, json=json)
+
+            if r.status == 200:
+                result = await r.json(content_type=r.content_type)
+                if result["success"]:
+                    return True
+            return False
+        except ServerTimeoutError:
+            return False
+        except ClientConnectionError:
+            return False
+        except Exception as e:
+            _LOGGER.error("Error while sending command %s: %s", cmd_url, e)
+            return False
+
+    async def get_status(self) -> dict:
+        status_url = f"{self._api_url}/{CMD_STATUS}"
+        try:
+            r = await self._request("GET", status_url)
+            data: dict = await r.json(content_type=r.content_type)
+            if data and data["success"] and "RESULT" in data:
+                return data
+            else:
+                _LOGGER.error(
+                    "Error contacting the unit with response %s", await r.text()
+                )
+                return None
+        except Exception as e:
+            _LOGGER.error("Error getting status %s: %s", status_url, e)
+            return None
+
+
+class Acknowledgement(Enum):
+    """What the response says, independently of the actual device state."""
+
+    ACKNOWLEDGED = "acknowledged"
+    REJECTED = "rejected"
+    UNKNOWN = "unknown"
+
+
+class VerifiedTransport(NetWorkFunctions):
+    """Use strict replies and let the caller decide when a retry is safe."""
+
+    _attempts = 1
+
     async def send_command(self, command, data=None, json=None) -> bool:
         """Keep the original boolean interface for existing callers."""
         result = await self.post_command(command, data=data, json=json)
         return result is Acknowledgement.ACKNOWLEDGED
 
     async def post_command(self, command, data=None, json=None) -> Acknowledgement:
-        """Never replay an ambiguous POST at the transport layer."""
+        """Return the acknowledgement independently of the observed status."""
         try:
-            response = await self._http_session.post(
+            response = await self._request(
+                "POST",
                 f"{self._api_url}/{command}",
                 data=data,
                 json=json,
-                headers=self._headers,
-                timeout=CONNECTION_TIMEOUT,
             )
             if response.status != 200:
-                response.release()
                 return Acknowledgement.UNKNOWN
             result = await response.json(content_type=response.content_type)
         except (ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:
@@ -73,15 +145,10 @@ class NetWorkFunctions:
         return Acknowledgement.UNKNOWN
 
     async def get_status(self) -> Optional[dict]:
-        """Read once. The caller owns retry timing and the overall deadline."""
+        """Return a successful status response or None."""
         try:
-            response = await self._http_session.get(
-                f"{self._api_url}/{CMD_STATUS}",
-                headers=self._headers,
-                timeout=CONNECTION_TIMEOUT,
-            )
+            response = await self._request("GET", f"{self._api_url}/{CMD_STATUS}")
             if response.status != 200:
-                response.release()
                 return None
             data = await response.json(content_type=response.content_type)
         except (ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:

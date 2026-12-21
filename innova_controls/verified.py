@@ -12,7 +12,7 @@ from .constants import UNKNOWN_MODE
 from .fan_speed import FanSpeed
 from .innova_device import InnovaDevice
 from .mode import Mode
-from .network_functions import Acknowledgement, NetWorkFunctions
+from .network_functions import Acknowledgement, VerifiedTransport
 from .status import Status
 from .twopointzero import TwoPointZero
 
@@ -134,7 +134,7 @@ class Verification:
     replies: tuple[Acknowledgement, ...] = ()
 
 
-class _CommandTransport(NetWorkFunctions):
+class _CommandTransport(VerifiedTransport):
     """Check cancellation before each POST, including compound commands."""
 
     def __init__(self, session, host, cancelled):
@@ -158,7 +158,7 @@ class VerifiedClient:
             raise ValueError("Local host required")
         self._session = http_session
         self._host = host
-        self._api = NetWorkFunctions(http_session, host)
+        self._api = VerifiedTransport(http_session, host)
         self._latest: Status | None = None
 
     async def read(self) -> Status | None:

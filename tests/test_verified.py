@@ -2,7 +2,9 @@
 
 import asyncio
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
+
+from aiohttp import ClientConnectionError
 
 from innova_controls.airleaf import AirLeaf
 from innova_controls.fan_speed import FanSpeed
@@ -12,7 +14,7 @@ from innova_controls.verified import Command, VerifiedClient
 
 
 def response(payload, status=200):
-    return Mock(status=status, json=AsyncMock(return_value=payload))
+    return Mock(status=status, read=AsyncMock(), json=AsyncMock(return_value=payload))
 
 
 def air(**fields):
@@ -35,6 +37,9 @@ class TestVerified(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.ok = response({"success": True})
         self.http = Mock(get=AsyncMock(), post=AsyncMock(return_value=self.ok))
+        self.http.request.side_effect = lambda method, *args, **kwargs: getattr(
+            self.http, method.lower()
+        )(*args, **kwargs)
         self.client = VerifiedClient(self.http, "example.invalid")
 
     @property
@@ -148,14 +153,20 @@ class TestVerified(IsolatedAsyncioTestCase):
         result = await self.client.attempt(Command.fan(FanSpeed.AUTO))
         self.assertIs(result.matches, False)
 
-    async def test_legacy_client_boolean_api(self):
+    @patch("innova_controls.network_functions.asyncio.sleep")
+    async def test_legacy_client_boolean_api(self, sleep):
         unit = Innova(self.http, "example.invalid")
-        self.http.get.return_value = air()
+        self.http.get.side_effect = [asyncio.TimeoutError(), air()]
         self.assertIs(await unit.async_update(), True)
+        self.assertEqual(self.http.get.await_count, 2)
+        sleep.assert_awaited_once_with(2)
+        sleep.reset_mock()
         self.assertIs(await unit.power_off(), True)
-        self.http.post.side_effect = asyncio.TimeoutError()
+        self.http.post.side_effect = ClientConnectionError()
         self.assertIs(await unit.power_on(), False)
         self.assertFalse(unit.power)
+        self.assertEqual(self.posts, ["power/off", "power/on", "power/on"])
+        sleep.assert_awaited_once_with(2)
 
     async def test_cancel_during_retry_read_prevents_write(self):
         stop = asyncio.Event()
@@ -176,6 +187,15 @@ class TestVerified(IsolatedAsyncioTestCase):
         self.assertIsNone(await self.client.read())
         self.http.get.assert_awaited_once()
         self.http.post.assert_not_awaited()
+
+    async def test_timeout_reading_post_body_never_replays_write(self):
+        self.ok.read.side_effect = asyncio.TimeoutError()
+        self.http.get.side_effect = [air(ps=1), air(ps=0)]
+        result = await self.client.attempt(Command.power(False))
+        self.assertEqual(result.replies, (Acknowledgement.UNKNOWN,))
+        self.assertTrue(result.matches)
+        self.assertEqual(self.posts, ["power/off"])
+        self.assertEqual(self.http.get.await_count, 2)
 
     async def test_invalid_reply_does_not_override_observed_state(self):
         self.http.post.return_value = response({"success": "false"})

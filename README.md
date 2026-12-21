@@ -7,12 +7,30 @@ Tested on a [Innova 2.0 unit](https://www.innovaenergie.com/en/products/air-cond
 Also supports [AirLeaf](https://www.innovaenergie.com/en/products/fancoils/airleaf/)
 
 ## Installation
-``` pip install innova_controls```
+
+From PyPI:
+
+```bash
+pip install innova-controls
+```
+
+### For development
+
+This project uses [uv](https://docs.astral.sh/uv/) for dependency management.
+Clone the repository, then:
+
+```bash
+uv sync --all-groups
+```
+
+See [BUILDING.md](BUILDING.md) for the full development, build and release
+instructions.
 
 ## Verified local control
 
 Install this branch with `python -m pip install .`. The existing `Innova` class
-keeps its boolean command interface. For a confirmed reading, use a
+keeps its boolean command interface and its two attempts on connection errors
+and timeouts. For a confirmed reading, use a
 `VerifiedClient` per local controller and serialize calls to it.
 
 ```python
@@ -44,7 +62,8 @@ Use `retry=True` for every subsequent attempt. The client reads again first
 and only repeats a write after a confirmed mismatch. The caller owns the
 deadline and backoff. Pass `cancelled=event.is_set` to stop between requests,
 including the steps of a compound action. A request already sent cannot be
-recalled. The transport performs no automatic retries.
+recalled. For verified operations the transport makes a single attempt per
+request, so it cannot replay a POST before verification.
 
 Run `python -m unittest discover -s tests -v` for simulated HTTP tests.
 `test_main.py` is a manual example that sends commands when run directly.
