@@ -31,6 +31,8 @@ class Status:
         cls, data: dict, api: NetWorkFunctions, previous: Status | None = None
     ) -> Status | None:
         """Validate before replacing a good reading or using it to retry a write."""
+        if data.get("success") is not True:
+            return None
         if any(
             key in data and not isinstance(data[key], dict) for key in ("setup", "sw")
         ):
@@ -64,7 +66,7 @@ class Status:
             if key in fields and fields[key] not in (0, 1):
                 return None
         fan = "fn" if airleaf else "fs"
-        speeds = (1, 2, 3, 4) if airleaf else TwoPointZero.fan_speeds
+        speeds = AirLeaf.Function.codes.value if airleaf else TwoPointZero.fan_speeds
         if fan in fields and (
             type(fields[fan]) is not int or fields[fan] not in speeds
         ):
@@ -77,14 +79,19 @@ class Status:
             return None
 
         device.set_data(data)
+        night = "fn" if airleaf else "nm"
         return cls(
-            device,
-            device.water_temperature if airleaf and "tw" in fields else None,
-            device.rotation if not airleaf and "fr" in fields else None,
-            device.fan_speed if fan in fields else None,
-            device.night_mode if ("fn" if airleaf else "nm") in fields else None,
-            device.scheduling_mode if "cm" in fields else None,
-            device.keyboard_locked if airleaf and "kl" in fields else None,
+            device=device,
+            water_temperature=(
+                device.water_temperature if airleaf and "tw" in fields else None
+            ),
+            rotation=device.rotation if not airleaf and "fr" in fields else None,
+            fan_speed=device.fan_speed if fan in fields else None,
+            night_mode=device.night_mode if night in fields else None,
+            scheduling_mode=device.scheduling_mode if "cm" in fields else None,
+            keyboard_locked=(
+                device.keyboard_locked if airleaf and "kl" in fields else None
+            ),
         )
 
 

@@ -78,9 +78,8 @@ To cut a release:
    git push origin vX.Y.Z
    ```
 
-The workflow then builds the sdist + wheel with `uv build` and publishes it
-via OIDC. (Integration tests will be added to the workflow once a proper unit
-test suite exists.)
+The workflow then builds the sdist and wheel with `uv build` and publishes
+them via OIDC.
 
 ### Manual publish (local)
 

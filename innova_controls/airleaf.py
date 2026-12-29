@@ -142,16 +142,17 @@ class AirLeaf(InnovaDevice):
             return True
         return False
 
+    async def _set_mode(self, mode: Mode) -> bool:
+        if not self.power and not await self.power_on():
+            return False
+        return await super()._set_mode(mode)
+
     async def set_heating(self) -> bool:
-        if self.power or await self.power_on():
-            return await self._set_mode(self.Modes.HEATING)
-        return False
+        return await self._set_mode(self.Modes.HEATING)
 
     async def set_cooling(self) -> bool:
-        if self.power or await self.power_on():
-            return await self._set_mode(self.Modes.COOLING)
-        return False
-    
+        return await self._set_mode(self.Modes.COOLING)
+
     async def lock_keyboard(self) -> bool:
         if await self._network_facade.send_command(CMD_LOCK_ON):
             self._status["kl"] = 1

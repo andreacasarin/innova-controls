@@ -44,32 +44,16 @@ class Command:
                 return None
             return status.device.mode is mode
 
-        async def send(unit: InnovaDevice) -> bool:
-            if mode not in unit.supported_modes:
-                raise ValueError("Unsupported mode")
-            if mode.is_heating:
-                return await unit.set_heating()
-            if mode.is_cooling:
-                return await unit.set_cooling()
-            if mode.is_dehumidifying:
-                return await unit.set_dehumidifying()
-            if mode.is_fan_only:
-                return await unit.set_fan_only()
-            return await unit.set_auto()
-
-        return cls(send, matches)
+        return cls(lambda unit: unit.set_mode(mode), matches)
 
     @classmethod
     def temperature(cls, temperature: float) -> Command:
         def matches(status: Status) -> bool | None:
-            current = status.device.target_temperature
-            if (
-                not status.device.min_temperature
-                <= current
-                <= status.device.max_temperature
-            ):
+            unit = status.device
+            current = unit.target_temperature
+            if not unit.min_temperature <= current <= unit.max_temperature:
                 return None
-            return current == status.device.normalize_temperature(temperature)
+            return current == unit.normalize_temperature(temperature)
 
         return cls(
             lambda unit: unit.set_temperature(unit.normalize_temperature(temperature)),
@@ -79,11 +63,9 @@ class Command:
     @classmethod
     def night(cls, on: bool) -> Command:
         def matches(status: Status) -> bool | None:
-            if status.night_mode is not on:
-                return _matches(status.night_mode, on)
-            if on and isinstance(status.device, TwoPointZero):
+            if on and status.night_mode and isinstance(status.device, TwoPointZero):
                 return _matches(status.fan_speed, FanSpeed.LOW)
-            return True
+            return _matches(status.night_mode, on)
 
         async def send(unit: InnovaDevice) -> bool:
             if not on:
@@ -134,22 +116,6 @@ class Verification:
     replies: tuple[Acknowledgement, ...] = ()
 
 
-class _CommandTransport(VerifiedTransport):
-    """Check cancellation before each POST, including compound commands."""
-
-    def __init__(self, session, host, cancelled):
-        super().__init__(session, host)
-        self.cancelled = cancelled
-        self.replies = []
-
-    async def send_command(self, command, data=None, json=None) -> bool:
-        if self.cancelled():
-            return False
-        reply = await self.post_command(command, data=data, json=json)
-        self.replies.append(reply)
-        return reply is Acknowledgement.ACKNOWLEDGED
-
-
 class VerifiedClient:
     """One local controller. Each attempt has exactly one retry decision."""
 
@@ -180,19 +146,18 @@ class VerifiedClient:
         """Read again before a retry. Never resend on missing evidence."""
         if cancelled():
             return Verification(None, None)
-        if retry or self._latest is None:
-            status = await self.read()
-            if status is None or cancelled():
-                return Verification(None, None)
-            if retry:
-                matches = command.matches(status)
-                if matches is not False:
-                    return Verification(status, matches)
+        status = await self.read() if retry or self._latest is None else self._latest
+        if status is None or cancelled():
+            return Verification(None, None)
+        if retry:
+            matches = command.matches(status)
+            if matches is not False:
+                return Verification(status, matches)
 
         # The existing device methods optimistically update their own fields.
         # Give each attempt a disposable writer, leaving readings untouched.
-        transport = _CommandTransport(self._session, self._host, cancelled)
-        writer = self._latest.device.copy_for_command(transport)
+        transport = VerifiedTransport(self._session, self._host, cancelled)
+        writer = status.device.copy_for_command(transport)
         await command.send(writer)
         replies = tuple(transport.replies)
         if cancelled():

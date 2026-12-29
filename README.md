@@ -28,9 +28,8 @@ instructions.
 
 ## Verified local control
 
-Install this branch with `python -m pip install .`. The existing `Innova` class
-keeps its boolean command interface and its two attempts on connection errors
-and timeouts. For a confirmed reading, use a
+The existing `Innova` class keeps its boolean command interface and its two
+attempts on connection errors and timeouts. For a confirmed reading, use one
 `VerifiedClient` per local controller and serialize calls to it.
 
 ```python
@@ -39,8 +38,7 @@ import asyncio
 from innova_controls.verified import Command, VerifiedClient
 
 
-async def set_target(session, host, temperature):
-    client = VerifiedClient(session, host)
+async def set_target(client: VerifiedClient, temperature: float):
     command = Command.temperature(temperature)
     result = await client.attempt(command)
     if result.matches is not True:
@@ -62,8 +60,8 @@ Use `retry=True` for every subsequent attempt. The client reads again first
 and only repeats a write after a confirmed mismatch. The caller owns the
 deadline and backoff. Pass `cancelled=event.is_set` to stop between requests,
 including the steps of a compound action. A request already sent cannot be
-recalled. For verified operations the transport makes a single attempt per
-request, so it cannot replay a POST before verification.
+recalled. The verified transport makes one attempt per request and disables
+redirects on POSTs to avoid replaying a command before verification.
 
 Run `python -m unittest discover -s tests -v` for simulated HTTP tests.
 `test_main.py` is a manual example that sends commands when run directly.

@@ -1,7 +1,7 @@
 import asyncio
+from collections.abc import Callable
 from enum import Enum
 import logging
-from typing import Optional
 
 from aiohttp import (
     ClientConnectionError,
@@ -116,49 +116,45 @@ class VerifiedTransport(NetWorkFunctions):
 
     _attempts = 1
 
-    async def send_command(self, command, data=None, json=None) -> bool:
-        """Keep the original boolean interface for existing callers."""
-        result = await self.post_command(command, data=data, json=json)
-        return result is Acknowledgement.ACKNOWLEDGED
+    def __init__(
+        self,
+        session: ClientSession,
+        host: str,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> None:
+        super().__init__(session, host)
+        self.cancelled = cancelled
+        self.replies: list[Acknowledgement] = []
 
-    async def post_command(self, command, data=None, json=None) -> Acknowledgement:
-        """Return the acknowledgement independently of the observed status."""
+    async def _request_json(self, method: str, command: str, **kwargs) -> dict | None:
         try:
-            response = await self._request(
-                "POST",
-                f"{self._api_url}/{command}",
-                data=data,
-                json=json,
-            )
-            if response.status != 200:
-                return Acknowledgement.UNKNOWN
-            result = await response.json(content_type=response.content_type)
-        except (ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:
-            _LOGGER.debug("Command response unavailable (%s)", type(exc).__name__)
-            return Acknowledgement.UNKNOWN
-
-        if isinstance(result, dict):
-            if result.get("success") is True:
-                return Acknowledgement.ACKNOWLEDGED
-            if result.get("success") is False:
-                return Acknowledgement.REJECTED
-        return Acknowledgement.UNKNOWN
-
-    async def get_status(self) -> Optional[dict]:
-        """Return a successful status response or None."""
-        try:
-            response = await self._request("GET", f"{self._api_url}/{CMD_STATUS}")
+            url = f"{self._api_url}/{command}"
+            response = await self._request(method, url, **kwargs)
             if response.status != 200:
                 return None
             data = await response.json(content_type=response.content_type)
-        except (ClientError, asyncio.TimeoutError, ValueError, OSError) as exc:
-            _LOGGER.debug("Status response unavailable (%s)", type(exc).__name__)
+        except (ClientError, OSError, ValueError) as exc:
+            _LOGGER.debug("%s response unavailable (%s)", method, type(exc).__name__)
             return None
+        return data if isinstance(data, dict) else None
 
-        if (
-            isinstance(data, dict)
-            and data.get("success") is True
-            and isinstance(data.get("RESULT"), dict)
-        ):
-            return data
-        return None
+    async def get_status(self) -> dict | None:
+        return await self._request_json("GET", CMD_STATUS)
+
+    async def send_command(self, command, data=None, json=None) -> bool:
+        """Check cancellation before each step of a compound command."""
+        if self.cancelled():
+            return False
+        # A 307 or 308 could otherwise replay the POST before verification.
+        result = await self._request_json(
+            "POST", command, allow_redirects=False, data=data, json=json
+        )
+        success = result.get("success") if result else None
+        if success is True:
+            reply = Acknowledgement.ACKNOWLEDGED
+        elif success is False:
+            reply = Acknowledgement.REJECTED
+        else:
+            reply = Acknowledgement.UNKNOWN
+        self.replies.append(reply)
+        return success is True

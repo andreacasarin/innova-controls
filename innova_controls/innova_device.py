@@ -159,6 +159,12 @@ class InnovaDevice(ABC):
     async def unlock_keyboard(self) -> bool:
         return False
 
+    async def set_mode(self, mode: Mode) -> bool:
+        """Validate the requested mode before any model-specific power change."""
+        if mode not in self.supported_modes:
+            raise ValueError("Unsupported mode")
+        return await self._set_mode(mode)
+
     async def _set_mode(self, mode: Mode) -> bool:
         if await self._network_facade.send_command(mode.command):
             self._status["ps"] = 1

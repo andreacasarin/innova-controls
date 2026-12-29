@@ -10,6 +10,7 @@ from innova_controls.airleaf import AirLeaf
 from innova_controls.fan_speed import FanSpeed
 from innova_controls.innova import Innova
 from innova_controls.network_functions import Acknowledgement
+from innova_controls.twopointzero import TwoPointZero
 from innova_controls.verified import Command, VerifiedClient
 
 
@@ -109,6 +110,28 @@ class TestVerified(IsolatedAsyncioTestCase):
             self.assertIsNone(result.matches)
         self.http.post.assert_awaited_once()
 
+    async def test_unsupported_mode_cannot_power_on_airleaf(self):
+        self.http.get.return_value = air(ps=0)
+        with self.assertRaises(ValueError):
+            await self.client.attempt(Command.mode(TwoPointZero.Modes.FAN_ONLY))
+        self.http.post.assert_not_awaited()
+
+    async def test_two_point_zero_mode_needs_no_power_command(self):
+        self.http.get.side_effect = [ac(ps=0), ac(wm=4)]
+        result = await self.client.attempt(Command.mode(TwoPointZero.Modes.FAN_ONLY))
+        self.assertTrue(result.matches)
+        self.assertEqual(self.posts, ["set/mode/fanonly"])
+
+    async def test_failed_status_reply_cannot_authorize_a_resend(self):
+        failed = response({"success": False, "RESULT": {"ps": 1, "sp": 21, "t": 20}})
+        self.http.get.side_effect = [ac(), failed, failed]
+        command = Command.power(False)
+        for retry in (False, True):
+            result = await self.client.attempt(command, retry=retry)
+            self.assertIsNone(result.status)
+            self.assertIsNone(result.matches)
+        self.http.post.assert_awaited_once()
+
     async def test_airleaf_cancellation_between_posts(self):
         self.http.get.return_value = air(ps=0, wm=5)
         stopped = asyncio.Event()
@@ -168,6 +191,16 @@ class TestVerified(IsolatedAsyncioTestCase):
         self.assertEqual(self.posts, ["power/off", "power/on", "power/on"])
         sleep.assert_awaited_once_with(2)
 
+    async def test_legacy_airleaf_powers_on_once_before_changing_mode(self):
+        unit = Innova(self.http, "example.invalid")
+        self.http.get.return_value = air(ps=0)
+        await unit.async_update()
+        self.assertTrue(await unit.set_cooling())
+        self.assertTrue(await unit.set_heating())
+        self.assertEqual(
+            self.posts, ["power/on", "set/mode/cooling", "set/mode/heating"]
+        )
+
     async def test_cancel_during_retry_read_prevents_write(self):
         stop = asyncio.Event()
 
@@ -196,6 +229,15 @@ class TestVerified(IsolatedAsyncioTestCase):
         self.assertTrue(result.matches)
         self.assertEqual(self.posts, ["power/off"])
         self.assertEqual(self.http.get.await_count, 2)
+
+    async def test_redirect_cannot_replay_a_verified_post(self):
+        self.http.post.return_value = response(None, 307)
+        self.http.get.side_effect = [air(ps=1), air(ps=0)]
+        result = await self.client.attempt(Command.power(False))
+        self.assertIs(self.http.post.await_args.kwargs.get("allow_redirects"), False)
+        self.assertEqual(result.replies, (Acknowledgement.UNKNOWN,))
+        self.assertTrue(result.matches)
+        self.assertEqual(self.posts, ["power/off"])
 
     async def test_invalid_reply_does_not_override_observed_state(self):
         self.http.post.return_value = response({"success": "false"})
